@@ -1,0 +1,153 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Official rqlite image
+    # (rqlite/rqlite on Docker
+    # Hub, the rqlite project's
+    # own image), version-pinned
+    # to the 10.9.1 tag for amd64
+    # and arm64 (verified from the
+    # Docker Hub API), not latest.
+    # The image is bundled
+    # unmodified. rqlite is MIT
+    # licensed and the rqlite name
+    # belongs to its owner (see
+    # the .lang, disclosed in all
+    # 26 languages). rqlite is a
+    # single-node SQLite database
+    # with an HTTP API and a web
+    # console (/console) in one
+    # container on this one port.
+    # The inter-node Raft port
+    # 4002 inside the container is
+    # bound to loopback only by
+    # the wrapper below and is not
+    # published: this package is a
+    # single node, not a cluster.
+    # No external database is
+    # used: all data lives in the
+    # TOS data folder (below).
+    image: rqlite/rqlite:10.9.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The TOS data folder is
+    # mounted at /rqlite/file,
+    # the image's own volume path:
+    # the database lives in its
+    # data subfolder, plus
+    # auth.json and
+    # admin-credentials.txt (the
+    # generated first-start admin
+    # credentials, see below). An
+    # empty data folder is safe:
+    # first start initializes
+    # everything (verified live).
+    # BACK UP the data folder and
+    # keep it private: anyone who
+    # can read it can read the
+    # whole database and the admin
+    # credentials. Deleting the
+    # app data folder deletes all
+    # data.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/rqlite/file
+    # HTTP API and web console
+    # port only (4001 inside the
+    # container): clients and the
+    # console connect to
+    # <NAS>:18308 (console at
+    # /console). The Raft port is
+    # loopback-only inside the
+    # container and not published.
+    # The HTTP API is unencrypted:
+    # use it only on a trusted LAN
+    # and never expose it to the
+    # internet (see the .lang,
+    # disclosed in all 26
+    # languages).
+    ports:
+      - "18308:4001"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # Fixed single-node ID so the
+      # node identity survives
+      # container recreation with
+      # the same data folder. It is
+      # an identifier, not a secret.
+      # No credential is set here:
+      # the wrapper generates the
+      # admin password on first
+      # start (see below).
+      - NODE_ID=rqlite-tos
+    # user: "1000:1000" is the
+    # image's own rqlite user,
+    # stated explicitly: the
+    # database never runs as root.
+    user: "1000:1000"
+    # No credential is packaged.
+    # On first start (no auth.json
+    # yet) the wrapper generates a
+    # random admin password,
+    # stores it in auth.json and
+    # admin-credentials.txt in the
+    # TOS data folder (mode 600,
+    # username admin, full
+    # permissions) and starts the
+    # official entrypoint with
+    # authentication required:
+    # anonymous and wrong-password
+    # requests are rejected with
+    # 401 (verified live). The
+    # password is not printed to
+    # the container log (verified
+    # live). Keep
+    # admin-credentials.txt safe:
+    # deleting it does not reset
+    # the password, it only loses
+    # the record of it. The Raft
+    # port is bound to loopback
+    # only (single node).
+    # Third-party API disclosure:
+    # this package makes no
+    # third-party API calls and
+    # sends no analytics or
+    # telemetry. This is disclosed
+    # in the .lang in all 26
+    # languages.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cd /rqlite/file
+        if [ ! -f auth.json ]; then
+          umask 077
+          PW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          printf '[{"username":"admin","password":"%s","perms":["all"]}]\n' "$PW" > auth.json
+          printf 'username=admin\npassword=%s\n' "$PW" > admin-credentials.txt
+          chmod 600 auth.json admin-credentials.txt
+          unset PW
+        fi
+        exec docker-entrypoint.sh -auth /rqlite/file/auth.json -raft-addr 127.0.0.1:4002 -raft-adv-addr 127.0.0.1:4002
+    healthcheck:
+      # Authenticated /readyz probe
+      # using wget (the image ships
+      # wget; it has no curl). The
+      # password is read from
+      # admin-credentials.txt in
+      # the data folder at probe
+      # time, never packaged.
+      # Verified live from a
+      # sidecar: exit 0 against the
+      # running node, exit 1
+      # against a wrong port.
+      test: ["CMD", "/bin/sh", "-c", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; PW=$$(sed -n 's/^password=//p' /rqlite/file/admin-credentials.txt); wget -q -T 5 -O /dev/null --header=\"Authorization: Basic $$(printf 'admin:%s' \"$$PW\" | base64 | tr -d '\\n')\" http://127.0.0.1:4001/readyz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18308
+    protocol: http
